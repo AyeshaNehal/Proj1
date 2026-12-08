@@ -1,0 +1,586 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Christmas Ferris Wheel · 3D ASCII art</title>
+<meta name="description" content="A snowy Christmas night with a 3D ferris wheel, rendered live as ASCII art in the browser.">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #07080d;
+    --panel: #0e111b;
+    --line: #1d2336;
+    --text: #cfd6ea;
+    --muted: #7a839c;
+    --cyan: #6fd3d8;
+    --violet: #c27ad6;
+    --gold: #ffc83a;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--mono); }
+  body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; }
+  header { text-align: center; padding: 18px 12px 6px; }
+  h1 { margin: 0; font-size: clamp(22px, 4.2vw, 44px); letter-spacing: 0.14em; color: #eef2ff; font-weight: 700; }
+  .sub { margin: 6px 0 0; font-size: clamp(12px, 1.6vw, 16px); line-height: 1.5; }
+  .sub span { display: block; }
+  .c1 { color: var(--cyan); } .c2 { color: var(--violet); }
+  #stage { flex: 1; min-height: 160px; position: relative; }
+  canvas { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+           display: block; border: 1px solid var(--line); cursor: grab; touch-action: none; }
+  canvas.dragging { cursor: grabbing; }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px 14px; justify-content: center; align-items: center; padding: 6px 12px 4px; font-size: 13px; }
+  .controls label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+  input[type=text], select, button {
+    font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line);
+    border-radius: 6px; padding: 6px 10px;
+  }
+  input[type=text] { width: 15em; text-transform: uppercase; }
+  button { cursor: pointer; }
+  button:hover, select:hover, input[type=text]:hover { border-color: #39425f; }
+  :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+  input[type=checkbox] { accent-color: var(--violet); }
+  footer { text-align: center; color: var(--muted); font-size: 12px; padding: 4px 12px 14px; line-height: 1.6; }
+  footer b { color: var(--text); font-weight: 400; }
+  .fps { color: #4b536a; }
+</style>
+</head>
+<body>
+<header>
+  <h1>CHRISTMAS FERRIS WHEEL</h1>
+  <p class="sub"><span class="c1">a snowy christmas night in 3D ascii art</span><span class="c2">a seamless loop, drawn in code</span></p>
+</header>
+
+<div id="stage"><canvas id="view" aria-label="Animated ASCII art: a 3D ferris wheel and a spinning Christmas tree on a snowy night. Drag to orbit the camera."></canvas></div>
+
+<div class="controls">
+  <label>message <input id="msg" type="text" maxlength="24" value="Merry Christmas" spellcheck="false"></label>
+  <label>detail
+    <select id="detail">
+      <option value="100">low</option>
+      <option value="140" selected>medium</option>
+      <option value="180">high</option>
+      <option value="220">ultra</option>
+    </select>
+  </label>
+  <label><input id="tiles" type="checkbox" checked> pixel tiles</label>
+  <button id="pause" type="button">pause</button>
+  <button id="reset" type="button">reset view</button>
+</div>
+<footer>
+  <b>drag</b> to orbit &nbsp;·&nbsp; <b>space</b> to pause &nbsp;·&nbsp; every frame is computed live, no images
+  <br>24 s loop &nbsp;·&nbsp; also a single Python file that plays in the terminal and exports video <span class="fps" id="fps"></span>
+</footer>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------------------
+// constants (mirrors christmas_ferris_wheel.py)
+// ---------------------------------------------------------------------------
+const DW = 160, DH = 128;          // design space in square units
+const LOOP = 24;                   // seconds; everything repeats exactly every LOOP
+const TAU = Math.PI * 2;
+const RAMP = " .,:;-~=+*ox%#@";
+const RAMP_CODES = Array.from(RAMP, c => c.charCodeAt(0));
+const RED = [1, .16, .14], GREEN = [.18, .95, .35], GOLD = [1, .78, .22], BLUE = [.35, .62, 1],
+      PINK = [1, .45, .85], WARM = [1, .72, .36], SNOW = [.82, .88, 1];
+const XMAS = [RED, GREEN, GOLD], LIGHTS = [RED, GREEN, GOLD, BLUE, PINK];
+const BG = [7, 8, 13];
+
+const per = (t, n = 1, p = 0) => Math.sin(TAU * n * t / LOOP + p);
+const sc = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
+const mix = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const code = s => typeof s === "string" ? s.charCodeAt(0) : s;
+
+function mulberry32(seed) {
+  return () => {
+    seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Grid: an RGB "pixel" image + per-cell character overrides
+// ---------------------------------------------------------------------------
+class Grid {
+  constructor(W, H) {
+    this.W = W; this.H = H; this.sx = W / DW; this.sy = H / DH;
+    this.X = new Float32Array(W).map((_, c) => (c + .5) / this.sx);
+    this.Y = new Float32Array(H).map((_, r) => (r + .5) / this.sy);
+    this.rgb = new Float32Array(W * H * 3);
+    this.ch = new Int32Array(W * H);
+    this.codes = new Int32Array(W * H);
+    this.col = new Uint8ClampedArray(W * H * 3);
+    const rnd = mulberry32(3);
+    this.dither = new Float32Array(W * H).map(() => (rnd() - .5) * .06);
+  }
+  clear() { this.rgb.fill(0); this.ch.fill(0); }
+  set(i, c, ch = 0) { const k = i * 3; this.rgb[k] = c[0]; this.rgb[k + 1] = c[1]; this.rgb[k + 2] = c[2]; this.ch[i] = ch; }
+  put(x, y, c, ch = 0) {
+    const cc = Math.floor(x * this.sx), r = Math.floor(y * this.sy);
+    if (cc < 0 || cc >= this.W || r < 0 || r >= this.H) return;
+    this.set(r * this.W + cc, c, code(ch));
+  }
+  // visit every cell whose centre lies in a design-space box: cb(index, X, Y)
+  area(x0, y0, x1, y1, cb) {
+    const c0 = Math.max(Math.floor(x0 * this.sx), 0), c1 = Math.min(Math.ceil(x1 * this.sx), this.W);
+    const r0 = Math.max(Math.floor(y0 * this.sy), 0), r1 = Math.min(Math.ceil(y1 * this.sy), this.H);
+    for (let r = r0; r < r1; r++) {
+      const Y = this.Y[r], row = r * this.W;
+      for (let c = c0; c < c1; c++) cb(row + c, this.X[c], Y);
+    }
+  }
+  line(x0, y0, x1, y1, c, ch = "auto") {
+    const dxc = (x1 - x0) * this.sx, dyc = (y1 - y0) * this.sy;
+    const n = Math.floor(Math.max(Math.abs(dxc), Math.abs(dyc)) * 1.4) + 2;
+    if (ch === "auto") {
+      const a = ((Math.atan2(-dyc * 2, dxc) * 180 / Math.PI) % 180 + 180) % 180;
+      ch = (a < 22.5 || a >= 157.5) ? "-" : a < 67.5 ? "/" : a < 112.5 ? "|" : "\\";
+    }
+    for (let j = 0; j < n; j++) { const t = j / (n - 1); this.put(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, c, ch || 0); }
+  }
+  glow(x, y, rx, c, s, ry = rx) {
+    this.area(x - 3 * rx, y - 3 * ry, x + 3 * rx, y + 3 * ry, (i, X, Y) => {
+      const dx = (X - x) / rx, dy = (Y - y) / ry, g = Math.exp(-(dx * dx + dy * dy)) * s;
+      const k = i * 3; this.rgb[k] += c[0] * g; this.rgb[k + 1] += c[1] * g; this.rgb[k + 2] += c[2] * g;
+    });
+  }
+  text(col, row, s, color) {
+    for (let i = 0; i < s.length; i++) {
+      const c = col + i, chr = s[i];
+      if (chr === " " || c < 0 || c >= this.W || row < 0 || row >= this.H) continue;
+      this.set(row * this.W + c, typeof color === "function" ? color(i, chr) : color, chr.charCodeAt(0));
+    }
+  }
+  sprite(ccol, row, lines, colors, def) {
+    lines.forEach((ln, j) => this.text(ccol - Math.floor(ln.length / 2), row + j, ln, (i, ch) => colors[ch] || def));
+  }
+  resolve() {
+    const { rgb, ch, codes, col, dither } = this;
+    for (let i = 0, n = this.W * this.H; i < n; i++) {
+      const k = i * 3;
+      const r = Math.max(rgb[k], 0), g = Math.max(rgb[k + 1], 0), b = Math.max(rgb[k + 2], 0);
+      const lum = Math.min(r * .299 + g * .587 + b * .114, 1);
+      const lvl = clamp(Math.pow(lum, .8) + dither[i], 0, .999);
+      codes[i] = ch[i] > 0 ? ch[i] : RAMP_CODES[(lvl * RAMP.length) | 0];
+      const mx = Math.max(r, g, b);
+      const lift = Math.min(Math.pow(Math.min(mx, 1), .55) * 1.1, 1);
+      const f = lift / Math.max(mx, 1e-5), extra = clamp(mx - 1, 0, 1) * .5;
+      col[k] = (r * f + extra) * 255; col[k + 1] = (g * f + extra) * 255; col[k + 2] = (b * f + extra) * 255;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// the scene
+// ---------------------------------------------------------------------------
+const hill = x => 77 + 3.5 * Math.sin(x * .045 + .5) + 1.8 * Math.sin(x * .11 + 2);
+
+class Scene {
+  constructor(seed = 12) {
+    const R = mulberry32(seed), U = (a, b) => a + (b - a) * R(), I = (a, b) => Math.floor(U(a, b));
+    this.stars = Array.from({ length: 110 }, () => ({ x: U(0, DW), y: U(0, 70), b: U(.25, 1), f: I(1, 5), p: U(0, TAU) }));
+    this.houses = [];
+    for (const [dy, scale, shade] of [[0, .8, .7], [4, 1, 1]]) {
+      let x = U(-4, 2);
+      while (x < DW + 10) {
+        const w = U(5, 8) * scale, h = U(4, 7) * scale, wins = [];
+        for (let k = I(1, 4); k > 0; k--) wins.push({ wx: U(.2, .8), wy: U(.35, .75), on: R() < .85, f: I(1, 4), p: U(0, TAU) });
+        this.houses.push({ x, w, h, dy, shade, wins, body: U(.6, 1) });
+        x += w + U(.5, 3.5);
+      }
+    }
+    this.glints = Array.from({ length: 60 }, () => ({ x: U(0, DW), y: U(92, DH), f: I(1, 6), p: U(0, TAU) }));
+    this.tlights = Array.from({ length: 54 }, () => ({ h: U(.08, .97), a: U(0, TAU), c: I(0, LIGHTS.length), f: I(1, 5), p: U(0, TAU) }));
+    this.snow = Array.from({ length: 520 }, () => {
+      const z = Math.pow(R(), 1.6);
+      return { x: U(0, DW), y: U(0, DH), z, laps: 1 + Math.floor(z * 3.2), sw: I(1, 4), amp: .8 + 2.5 * z, p: U(0, TAU) };
+    }).sort((a, b) => a.z - b.z);                     // far flakes first
+    this.message = "MERRY CHRISTMAS";
+  }
+
+  render(g, t, orbit) {
+    g.clear();
+    t = ((t % LOOP) + LOOP) % LOOP;
+    const cam = 4 * per(t, 1) + orbit * 14;          // drift + user orbit -> parallax
+    this.sky(g, t, cam);
+    this.town(g, t, cam);
+    this.ground(g, t, cam);
+    this.lamp(g, t, cam);
+    this.wheel(g, t, cam, orbit);
+    this.tree(g, t, cam, orbit);
+    this.flakes(g, t, cam);
+    this.caption(g, t);
+  }
+
+  sky(g, t, cam) {
+    const top = [.008, .012, .05], hor = [.10, .08, .22];
+    for (let r = 0; r < g.H; r++) {
+      const Y = g.Y[r], k = Math.pow(clamp(Y / 86, 0, 1), 1.7);
+      const base = mix(top, hor, k);
+      for (let c = 0; c < g.W; c++) {
+        const X = g.X[c], d = (Y - (24 + 6 * Math.sin(X * .04 + TAU * t / LOOP))) / 7, band = Math.exp(-d * d);
+        const k3 = (r * g.W + c) * 3;
+        g.rgb[k3] = base[0] + band * .02; g.rgb[k3 + 1] = base[1] + band * .07; g.rgb[k3 + 2] = base[2] + band * .06;
+      }
+    }
+    for (const s of this.stars) {
+      const b = s.b * (.55 + .45 * Math.sin(TAU * s.f * t / LOOP + s.p));
+      g.put(s.x + cam * .05, s.y, sc([.85, .9, 1], b), b > .75 ? "*" : b > .45 ? "+" : ".");
+    }
+    const mx = 66 + cam * .08, my = 17, mr = 7;
+    g.glow(mx, my, 16, [.55, .55, .7], .22);
+    const craters = [[-2.5, -1.5, 2], [2.5, 2.5, 1.6], [1, -3.5, 1.1]];
+    g.area(mx - mr, my - mr, mx + mr, my + mr, (i, X, Y) => {
+      if (Math.hypot(X - mx, Y - my) >= mr) return;
+      let m = .85 + .15 * clamp((mx - X) / mr, -1, 1);
+      for (const [cx, cy, cr] of craters) if (Math.hypot(X - mx - cx, Y - my - cy) < cr) m *= .82;
+      g.set(i, sc([1, .95, .78], m));
+    });
+  }
+
+  town(g, t, cam) {
+    const off = cam * .25;
+    for (let c = 0; c < g.W; c++) {
+      const hy = hill(g.X[c] - off);
+      for (let r = 0; r < g.H; r++) {
+        const Y = g.Y[r];
+        if (Y > hy) g.set(r * g.W + c, mix([.24, .26, .48], [.11, .11, .24], clamp((Y - hy) / 14, 0, 1)));
+      }
+    }
+    for (const h of this.houses) {
+      const x0 = h.x + off, x1 = x0 + h.w, base = hill(h.x + h.w / 2) + 2 + h.dy, top = base - h.h;
+      const bodyCol = sc([.09, .07, .13], h.body * h.shade);
+      g.area(x0, top, x1, base, (i, X, Y) => { if (X >= x0 && X < x1 && Y >= top && Y < base) g.set(i, bodyCol); });
+      const cx = (x0 + x1) / 2, rh = h.w * .45, roofCol = sc([.55, .6, .9], h.shade);
+      g.area(x0 - 2, top - rh, x1 + 2, top, (i, X, Y) => {
+        if (Y < top && Y >= top - rh && Math.abs(X - cx) <= (Y - (top - rh)) * 1.15 + .4) g.set(i, roofCol);
+      });
+      for (const w of h.wins) {
+        if (!(w.on && Math.sin(TAU * w.f * t / LOOP + w.p) > -.85)) continue;
+        const px = x0 + w.wx * h.w, py = top + w.wy * h.h;
+        g.put(px, py, sc(WARM, h.shade * (.85 + .15 * per(t, w.f * 3, w.p))), "#");
+        g.glow(px, py, 1.6, WARM, .12 * h.shade);
+      }
+    }
+    const sx = 20 + off, sb = hill(20) + 2, steeple = [.5, .55, .85];
+    g.line(sx, sb - 9, sx, sb - 17, steeple, "|");
+    g.put(sx, sb - 18, GOLD, "+");
+    g.area(sx - 4, sb - 13, sx + 4, sb - 6, (i, X, Y) => {
+      if (Y < sb - 6 && Y >= sb - 13 && Math.abs(X - sx) <= (Y - (sb - 13)) * .5) g.set(i, steeple);
+    });
+    g.put(sx, sb - 4, WARM, "#");
+  }
+
+  ground(g, t, cam) {
+    for (let c = 0; c < g.W; c++) {
+      const X = g.X[c], gy = 90 + 1.5 * Math.sin((X - cam * .6) * .03);
+      for (let r = 0; r < g.H; r++) {
+        const Y = g.Y[r];
+        if (Y <= gy) continue;
+        const k = clamp((Y - 90) / (DH - 90), 0, 1), rip = .92 + .08 * Math.sin(X * .35 + Y * .9);
+        g.set(r * g.W + c, sc(mix([.20, .22, .44], [.40, .43, .74], k), rip));
+      }
+    }
+    for (const s of this.glints) {
+      const b = Math.pow(Math.max(Math.sin(TAU * s.f * t / LOOP + s.p), 0), 4);
+      if (b > .25) g.put(s.x + cam * .8, s.y, sc([.9, .95, 1], b), "'");
+    }
+  }
+
+  lamp(g, t, cam) {
+    const x = 72 + cam * .75, flick = .92 + .08 * per(t, 13) * per(t, 7);
+    g.glow(x, 101, 14, WARM, .32 * flick, 4);
+    g.glow(x, 76, 9, WARM, .40 * flick);
+    g.line(x, 79, x, 101, [.10, .10, .16], "|");
+    const r = Math.floor(76 * g.sy), c = Math.floor(x * g.sx);
+    g.text(c - 1, r - 1, "_^_", [.15, .15, .22]);
+    g.text(c - 1, r, "[#]", (i, ch) => ch === "#" ? sc(WARM, 1.3) : [.2, .18, .25]);
+  }
+
+  // ------------------------------------------------------------- ferris wheel (3D)
+  wheel(g, t, cam, orbit) {
+    const CX = 108 + cam * .55, CY = 49, R = 30, D = 5, PD = 95;
+    const psi = .55 + .12 * per(t, 1, .7) + orbit * .9;
+    const phi = TAU * t / LOOP;
+    const cps = Math.cos(psi), sps = Math.sin(psi), zmax = Math.abs(R * sps) + D;
+    const proj = (lx, ly, lz) => {
+      const xr = lx * cps - lz * sps, zr = lx * sps + lz * cps, k = PD / (PD + zr);
+      return [CX + xr * k, CY + ly * k, zr];
+    };
+    const shade = zr => 1 - .45 * (zr + zmax) / (2 * zmax);
+    const steel = [.80, .86, 1.15];
+    const back = cps >= 0 ? 1 : -1;                 // which rim is further from us
+
+    g.glow(CX, 96, 26, mix(XMAS[Math.floor(t / LOOP * 12) % 3], GOLD, .5), .16, 4);
+
+    const legs = s => {
+      const top = proj(0, 0, s * (D + 1.5));
+      for (const fx of [-17, 17]) {
+        const f = proj(fx, 47, s * (D + 7));
+        g.line(top[0], top[1], f[0], f[1], sc(steel, .45 * shade(f[2])));
+      }
+    };
+    const ring = (s, rad, bright) => {
+      let prev = null;
+      for (let j = 0; j <= 48; j++) {
+        const th = phi + j * TAU / 48, p = proj(rad * Math.cos(th), rad * Math.sin(th), s * D);
+        if (prev) g.line(prev[0], prev[1], p[0], p[1], sc(steel, bright * shade(prev[2])));
+        prev = p;
+      }
+    };
+    const spokes = (s, bright) => {
+      const h = proj(0, 0, s * D);
+      for (let k = 0; k < 12; k++) {
+        const th = phi + k * TAU / 12, p = proj(R * Math.cos(th), R * Math.sin(th), s * D);
+        g.line(h[0], h[1], p[0], p[1], sc(steel, bright * .7 * shade(p[2])));
+        const th2 = th + TAU / 24, q = proj(.82 * R * Math.cos(th2), .82 * R * Math.sin(th2), s * D);
+        g.line(p[0], p[1], q[0], q[1], sc(steel, bright * .6 * shade(p[2])));
+      }
+    };
+    const bulbs = (s, front) => {
+      const n = 36;
+      for (let i = 0; i < n; i++) {
+        const th = phi + i * TAU / n, p = proj((R + .6) * Math.cos(th), (R + .6) * Math.sin(th), s * D);
+        const b = .25 + .75 * Math.pow(.5 + .5 * Math.cos(TAU * (3 * i / n - 12 * t / LOOP)), 2);
+        if (b > .55) g.glow(p[0], p[1], 2.2, XMAS[i % 3], (front ? .28 : .12) * b);
+        g.put(p[0], p[1], sc(XMAS[i % 3], b * shade(p[2]) * (front ? 1 : .55)),
+              front ? (b > .6 ? "@" : "o") : (b > .6 ? "o" : "."));
+      }
+    };
+    const gondolas = () => {
+      const items = [];
+      for (let k = 0; k < 12; k++) {
+        const th = phi + k * TAU / 12, p = proj(R * Math.cos(th), R * Math.sin(th), 0);
+        items.push([p[2], p[0], p[1], k]);
+      }
+      items.sort((a, b) => b[0] - a[0]);
+      const big = g.W >= 200;
+      for (const [az, ax, ay, k] of items) {
+        const body = sc(XMAS[k % 3], shade(az) * .9), roof = sc(SNOW, shade(az));
+        const win = sc(WARM, (k + Math.floor(t / LOOP * 49)) % 7 ? 1.1 : .6);
+        const lines = big ? [" | ", "/^^^^^\\", "|[o|o]|", "\\_____/"] : ["|", "/^^^\\", "|o o|", "\\___/"];
+        g.sprite(Math.floor(ax * g.sx), Math.floor(ay * g.sy), lines,
+                 { "^": roof, o: win, "|": body, "[": body, "]": body, _: body }, body);
+        g.put(ax, ay, sc(steel, shade(az)), "o");
+        g.glow(ax, ay + 2.5, 2.5, WARM, .08);
+      }
+    };
+
+    legs(back); ring(back, R, .55); ring(back, R * .82, .4); spokes(back, .55); bulbs(back, false);
+    for (let k = 0; k < 12; k++) {
+      const th = phi + k * TAU / 12, a = proj(R * Math.cos(th), R * Math.sin(th), D), b = proj(R * Math.cos(th), R * Math.sin(th), -D);
+      g.line(a[0], a[1], b[0], b[1], sc(steel, .5 * shade(a[2])));
+    }
+    gondolas();
+    ring(-back, R, 1); ring(-back, R * .82, .75); spokes(-back, 1); bulbs(-back, true); legs(-back);
+    g.line(CX - 24, 96, CX + 24, 96, [.30, .30, .45], "=");
+
+    const hub = proj(0, 0, -back * (D + 1)), pulse = .75 + .25 * per(t, 8);
+    g.glow(hub[0], hub[1], 6, GOLD, .55 * pulse);
+    const rays = per(t, 16) > -.2 ? ["\\|/", "-*-", "/|\\"] : [" | ", "-*-", " | "];
+    g.sprite(Math.floor(hub[0] * g.sx), Math.floor(hub[1] * g.sy) - 1, rays, { "*": [1.4, 1.3, 1] }, sc(GOLD, pulse));
+  }
+
+  // ------------------------------------------------------------- christmas tree (3D cone)
+  tree(g, t, cam, orbit) {
+    const TX = 33 + cam, TOP = 42, BASE = 110, BR = 21, TIERS = 5;
+    const rot = TAU * t / LOOP + orbit * 2.5;
+    const radius = h => { const f = ((h * TIERS) % 1 + 1) % 1; return [Math.max(BR * h * (.6 + .4 * f), h >= 0 ? 1.2 : 0), f]; };
+
+    g.glow(TX, BASE, 22, [1, .55, .35], .18, 5);
+    g.area(TX - 2.2, BASE - 2, TX + 2.2, BASE + 5, (i, X, Y) => {
+      if (Math.abs(X - TX) < 2.2 && Y >= BASE - 2 && Y < BASE + 5) g.set(i, [.30, .16, .08], 72);   // 'H'
+    });
+
+    const green = [.10, .50, .20], snowy = [.70, .76, 1];
+    g.area(TX - BR - 1, TOP - 1, TX + BR + 1, BASE + 1, (i, X, Y) => {
+      const h = (Y - TOP) / (BASE - TOP);
+      if (h < 0 || h > 1) return;
+      const [rad, f] = radius(h), u = (X - TX) / Math.max(rad, 1e-3);
+      if (Math.abs(u) > 1) return;
+      const a = Math.asin(u);                                       // which part of the cone faces us
+      const light = .45 + .55 * Math.max(Math.cos(a + .7), 0);
+      const tex = .5 + .5 * Math.sin(9 * (a - rot) + h * 34);       // needles turn with the tree
+      let col = sc(green, light * (.6 + .7 * tex));
+      const lip = clamp((f - .78) / .22, 0, 1) * light;
+      col = mix(col, snowy, lip);
+      let ch = Math.abs(u) > .9 ? (u < 0 ? 47 : 92) : (tex > .62 ? 94 : 0);   // / \ ^
+      if (lip > .5) ch = 0;
+      g.set(i, col, ch);
+    });
+
+    const onCone = (h, az) => { const [rr] = radius(h); return [TX + rr * Math.sin(az), TOP + h * (BASE - TOP), Math.cos(az)]; };
+    const garlands = [[GOLD, "~"], [[.8, .85, 1], "."]];
+    garlands.forEach(([col, ch], gi) => {
+      for (let j = 0; j < 900; j++) {
+        const s = j / 899, h = .06 + .92 * s, [x, y, z] = onCone(h, s * TAU * 4.5 + rot + gi * Math.PI);
+        if (z > .05) g.put(x, y, sc(col, .55 + .45 * z), ch);
+      }
+    });
+
+    for (const L of this.tlights) {
+      const [x, y, z] = onCone(L.h, L.a + rot);
+      if (z <= .05) continue;
+      const b = .35 + .65 * (.5 + .5 * Math.sin(TAU * L.f * t / LOOP * 3 + L.p));
+      g.glow(x, y, 2, LIGHTS[L.c], .35 * b * z);
+      g.put(x, y, sc(LIGHTS[L.c], b * (.5 + .5 * z) * 1.3), b > .7 ? "@" : "o");
+    }
+
+    const pulse = .8 + .2 * per(t, 6);
+    g.glow(TX, TOP, 7, GOLD, .5 * pulse);
+    const star = per(t, 12) > .3 ? ["\\ | /", " \\|/ ", "--*--", " /|\\ ", "/ | \\"] : [" \\|/ ", "--*--", " /|\\ "];
+    g.sprite(Math.floor(TX * g.sx), Math.floor(TOP * g.sy) - (star.length >> 1), star, { "*": [1.5, 1.4, 1.1] }, sc(GOLD, pulse * 1.2));
+
+    for (const [px, pw, ph, box, ribbon] of [[TX - 13, 9, 7, RED, GOLD], [TX + 7, 8, 6, GREEN, RED], [TX + 15, 6, 5, BLUE, SNOW], [TX - 4, 5, 4, GOLD, GREEN]]) {
+      const py = BASE + 6, boxCol = sc(box, .75);
+      g.area(px, py - ph, px + pw, py, (i, X, Y) => { if (X >= px && X < px + pw && Y >= py - ph && Y < py) g.set(i, boxCol, 35); });
+      g.line(px + pw / 2, py - ph, px + pw / 2, py - .1, ribbon, "|");
+      g.line(px, py - ph / 2, px + pw - .1, py - ph / 2, ribbon, "=");
+      g.put(px + pw / 2, py - ph - 1, ribbon, "8");
+    }
+  }
+
+  flakes(g, t, cam) {
+    for (const s of this.snow) {
+      const y = ((s.y + s.laps * DH * t / LOOP) % DH + DH) % DH;
+      const x = ((s.x + s.amp * Math.sin(TAU * s.sw * t / LOOP + s.p) + cam * (.3 + s.z * 1.2)) % DW + DW) % DW;
+      g.put(x, y, sc(SNOW, .35 + .75 * s.z), s.z > .72 ? "*" : s.z > .35 ? "+" : ".");
+      if (s.z > .85) g.glow(x, y, 1.8, SNOW, .10);
+    }
+  }
+
+  caption(g, t) {
+    const word = this.message.trim().toUpperCase();
+    if (!word) return;
+    let msg = "*  " + word.split("").join(" ") + "  *";
+    if (g.W < msg.length + 4) msg = word;
+    const r = g.H - 2, c = Math.floor((g.W - msg.length) / 2) + Math.floor(g.W * .12), step = Math.floor(t * 4);
+    g.text(Math.min(c, g.W - msg.length), r, msg, (i, ch) => sc(XMAS[(Math.floor(i / 2) + step) % 3], ch === "*" ? 1.25 : 1));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// drawing to the page
+// ---------------------------------------------------------------------------
+const view = document.getElementById("view");
+const ctx = view.getContext("2d", { alpha: false });
+const tileCanvas = document.createElement("canvas");
+const tileCtx = tileCanvas.getContext("2d");
+const FONT = getComputedStyle(document.body).fontFamily;
+const LINE = 1.18;                                   // cell height / font size
+const CHARS = Array.from({ length: 128 }, (_, i) => String.fromCharCode(i));
+const styleCache = new Map();
+
+const scene = new Scene();
+let grid, tileImg, cw, chh, fontPx;
+let cols = 140, tiles = true, paused = false, orbit = 0, t = 0;
+
+const advance = (() => {                             // character advance / font size
+  ctx.font = `100px ${FONT}`;
+  return ctx.measureText("M").width / 100;
+})();
+
+function layout() {
+  const stage = document.getElementById("stage");
+  const availW = stage.clientWidth - 24, availH = stage.clientHeight - 12;
+  const rows = Math.round(cols * (DH / DW) * advance / LINE);
+  fontPx = Math.max(4, Math.min(availW / (cols * advance), availH / (rows * LINE)));
+  cw = fontPx * advance; chh = fontPx * LINE;
+  const dpr = window.devicePixelRatio || 1;
+  const w = cols * cw, h = rows * chh;
+  view.style.width = w + "px"; view.style.height = h + "px";
+  view.width = Math.round(w * dpr); view.height = Math.round(h * dpr);
+  ctx.setTransform(view.width / (cols * cw), 0, 0, view.height / (rows * chh), 0, 0);
+  if (!grid || grid.W !== cols || grid.H !== rows) {
+    grid = new Grid(cols, rows);
+    tileCanvas.width = cols; tileCanvas.height = rows;
+    tileImg = tileCtx.createImageData(cols, rows);
+  }
+}
+
+function paint() {
+  const { W, H, codes, col } = grid;
+  grid.resolve();
+  if (tiles) {                                       // every cell is a dim "pixel" of its colour
+    const d = tileImg.data;
+    for (let i = 0, n = W * H; i < n; i++) {
+      d[i * 4] = BG[0] + col[i * 3] * .22; d[i * 4 + 1] = BG[1] + col[i * 3 + 1] * .22;
+      d[i * 4 + 2] = BG[2] + col[i * 3 + 2] * .22; d[i * 4 + 3] = 255;
+    }
+    tileCtx.putImageData(tileImg, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(tileCanvas, 0, 0, W * cw, H * chh);
+  } else {
+    ctx.fillStyle = `rgb(${BG})`;
+    ctx.fillRect(0, 0, W * cw, H * chh);
+  }
+  ctx.font = `${fontPx}px ${FONT}`;
+  ctx.textBaseline = "middle";
+  let last = "";
+  for (let r = 0; r < H; r++) {
+    const y = (r + .5) * chh;
+    for (let c = 0; c < W; c++) {
+      const i = r * W + c, ch = codes[i];
+      if (ch === 32) continue;
+      const key = ((col[i * 3] >> 3) << 10) | ((col[i * 3 + 1] >> 3) << 5) | (col[i * 3 + 2] >> 3);
+      let style = styleCache.get(key);
+      if (!style) { style = `rgb(${(key >> 10) << 3},${((key >> 5) & 31) << 3},${(key & 31) << 3})`; styleCache.set(key, style); }
+      if (style !== last) { ctx.fillStyle = style; last = style; }
+      ctx.fillText(CHARS[ch] || "?", c * cw, y);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// loop + controls
+// ---------------------------------------------------------------------------
+let prev = performance.now(), frames = 0, fpsClock = prev;
+const fpsEl = document.getElementById("fps");
+function frame(now) {
+  const dt = Math.min((now - prev) / 1000, .1);
+  prev = now;
+  if (!paused) t = (t + dt) % LOOP;
+  scene.render(grid, t, orbit);
+  paint();
+  frames++;
+  if (now - fpsClock > 1000) { fpsEl.textContent = `· ${frames} fps`; frames = 0; fpsClock = now; }
+  requestAnimationFrame(frame);
+}
+
+const pauseBtn = document.getElementById("pause");
+function togglePause() { paused = !paused; pauseBtn.textContent = paused ? "play" : "pause"; }
+pauseBtn.addEventListener("click", togglePause);
+document.getElementById("reset").addEventListener("click", () => { orbit = 0; });
+document.getElementById("tiles").addEventListener("change", e => { tiles = e.target.checked; });
+document.getElementById("detail").addEventListener("change", e => { cols = +e.target.value; layout(); });
+const msgEl = document.getElementById("msg");
+msgEl.addEventListener("input", () => { scene.message = msgEl.value; });
+scene.message = msgEl.value;
+
+window.addEventListener("keydown", e => {
+  if (e.code === "Space" && document.activeElement !== msgEl) { e.preventDefault(); togglePause(); }
+  if (e.key === "ArrowLeft") orbit = clamp(orbit - .05, -1, 1);
+  if (e.key === "ArrowRight") orbit = clamp(orbit + .05, -1, 1);
+});
+
+let drag = null;
+view.addEventListener("pointerdown", e => { drag = { x: e.clientX, o: orbit }; view.setPointerCapture(e.pointerId); view.classList.add("dragging"); });
+view.addEventListener("pointermove", e => { if (drag) orbit = clamp(drag.o + (e.clientX - drag.x) / view.clientWidth * 1.6, -1, 1); });
+const endDrag = () => { drag = null; view.classList.remove("dragging"); };
+view.addEventListener("pointerup", endDrag);
+view.addEventListener("pointercancel", endDrag);
+view.addEventListener("dblclick", () => { orbit = 0; });
+
+// start on a smaller grid for narrow screens
+if (window.innerWidth < 700) { cols = 100; document.getElementById("detail").value = "100"; }
+window.addEventListener("resize", layout);
+layout();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
