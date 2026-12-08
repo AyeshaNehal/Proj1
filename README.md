@@ -6,7 +6,7 @@
 
 <sub>The preview is a reduced 6 fps GIF. Watch the full 20 fps version: [docs/demo.mp4](docs/demo.mp4).</sub>
 
-**▶ Live demo:** `https://<your-username>.github.io/<repo-name>/`. It runs in the browser: drag to orbit the camera and type your own message. (See [Publish the live demo](#publish-the-live-demo).)
+**▶ [Live demo: ayeshanehal.github.io/Proj1](https://ayeshanehal.github.io/Proj1/)**. It runs in the browser: drag to orbit the camera and type your own message. (See [Publish the live demo](#publish-the-live-demo).)
 
 Everything here is computed, with no image files, sprite sheets or 3D engine. Each frame is drawn as a small grid of coloured pixels. Each pixel then becomes a character: brightness picks the glyph, and the pixel's colour tints it. The same frames can play live in a terminal or be saved as an MP4, GIF or PNG.
 
@@ -57,7 +57,7 @@ Each frame fills a typed-array pixel grid. The dim pixel tiles are drawn with on
 
 1. Push this repo to GitHub.
 2. Go to **Settings → Pages → Build and deployment**, choose **Deploy from a branch**, then pick branch `main` and folder `/docs`.
-3. After about a minute the demo is live at `https://<your-username>.github.io/<repo-name>/`. Put that link at the top of this README and on your portfolio.
+3. After about a minute the demo is live at [https://ayeshanehal.github.io/Proj1/](https://ayeshanehal.github.io/Proj1/). If you rename the repo, update the link to match.
 
 ## How it works
 
