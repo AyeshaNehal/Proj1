@@ -1,0 +1,10 @@
+# renders made while experimenting (the curated ones live in docs/)
+/*.gif
+/*.mp4
+/*.png
+
+__pycache__/
+*.pyc
+.venv/
+venv/
+.claude/
