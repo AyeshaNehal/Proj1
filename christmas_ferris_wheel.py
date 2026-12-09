@@ -111,6 +111,21 @@ class Canvas:
             start = ccol - len(line) // 2
             self.text(start, row + j, line, lambda i, ch: colors.get(ch, default))
 
+    def region(self, x0, y0, x1, y1):
+        """Cells around a design-space box: (slices, X, Y) or None. Keeps masks small."""
+        c0, c1 = max(int(math.floor(x0 * self.sx)), 0), min(int(math.ceil(x1 * self.sx)), self.W)
+        r0, r1 = max(int(math.floor(y0 * self.sy)), 0), min(int(math.ceil(y1 * self.sy)), self.H)
+        if c0 >= c1 or r0 >= r1:
+            return None
+        sl = (slice(r0, r1), slice(c0, c1))
+        return sl, self.X[sl], self.Y[sl]
+
+    def fill(self, region, mask, color, char=0):
+        sl = region[0]
+        col = np.asarray(color, np.float32)
+        self.rgb[sl][mask] = col[mask] if col.ndim == 3 else col
+        self.ch[sl][mask] = char
+
     # -- primitives ---------------------------------------------------------
     def line(self, x0, y0, x1, y1, color, char="auto"):
         dxc, dyc = (x1 - x0) * self.sx, (y1 - y0) * self.sy
@@ -201,11 +216,16 @@ class Scene:
         t = t % LOOP                       # t and t+LOOP must give the identical frame
         cam = 4.0 * per(t, 1)              # camera drift -> parallax between layers
         self.sky(cv, t, cam)
+        self.shooting_stars(cv, t, cam)
+        self.sleigh(cv, t, cam)
         self.town(cv, t, cam)
         self.ground(cv, t, cam)
         self.lamp(cv, t, cam)
         self.wheel(cv, t, cam)
+        self.front_lights(cv, t, cam)
         self.tree(cv, t, cam)
+        self.snowman(cv, t, cam)
+        self.children(cv, t, cam)
         self.flakes(cv, t, cam)
         if text:
             self.caption(cv, t)
@@ -253,20 +273,29 @@ class Scene:
             x1 = x0 + h["w"]
             base = float(hill(h["x"] + h["w"] / 2)) + 2.0 + h["dy"]
             top = base - h["h"]
-            body = (cv.X >= x0) & (cv.X < x1) & (cv.Y >= top) & (cv.Y < base)
-            cv.rgb[body] = np.array([0.09, 0.07, 0.13]) * h["body"] * h["shade"]
-            cv.ch[body] = 0
+            reg = cv.region(x0, top, x1, base)
+            if reg:
+                _, X, Y = reg
+                cv.fill(reg, (X >= x0) & (X < x1) & (Y >= top) & (Y < base),
+                        np.array([0.09, 0.07, 0.13]) * h["body"] * h["shade"])
             # snowy pitched roof
             cxh, rh = (x0 + x1) / 2, h["w"] * 0.45
-            roof = (cv.Y < top) & (cv.Y >= top - rh) & (np.abs(cv.X - cxh) <= (cv.Y - (top - rh)) * 1.15 + 0.4)
-            cv.rgb[roof] = np.array([0.55, 0.6, 0.9]) * h["shade"]
-            cv.ch[roof] = 0
+            reg = cv.region(x0 - 2, top - rh, x1 + 2, top)
+            if reg:
+                _, X, Y = reg
+                cv.fill(reg, (Y < top) & (Y >= top - rh) & (np.abs(X - cxh) <= (Y - (top - rh)) * 1.15 + 0.4),
+                        np.array([0.55, 0.6, 0.9]) * h["shade"])
             for (wx, wy, on, f, p) in h["wins"]:
                 lit = on and (math.sin(TAU * f * t / LOOP + p) > -0.85)
                 if lit:
                     px, py = x0 + wx * h["w"], top + wy * h["h"]
                     cv.put(px, py, WARM * h["shade"] * (0.85 + 0.15 * per(t, f * 3, p)), "#")
                     cv.glow(px, py, 1.6, WARM, 0.12 * h["shade"])
+        # fairy lights strung across the rooftops
+        for k in range(5):
+            xa, xb = k * 32 + 2.0, k * 32 + 30.0
+            self.fairy_string(cv, t, xa + off, float(hill(xa)) - 8, xb + off, float(hill(xb)) - 8,
+                              3.0, 9, k * 3, small=True, dim=0.6)
         # little church with steeple
         sx = 20 + off
         sb = float(hill(20)) + 2
@@ -481,6 +510,9 @@ class Scene:
                [" \\|/ ", "--*--", " /|\\ "]
         cv.sprite(c, r - len(star) // 2, star, {"*": np.array([1.5, 1.4, 1.1])}, GOLD * pulse * 1.2)
 
+        # a string of fairy lights from the tree to the lamp post
+        self.fairy_string(cv, t, TX + 11, 85, 72 + cam * 0.75 - 1, 79, 4.0, 9, 2)
+
         # presents
         for (px, pw, ph, box, ribbon) in ((TX - 13, 9, 7, RED, GOLD), (TX + 7, 8, 6, GREEN, RED),
                                           (TX + 15, 6, 5, BLUE, SNOW), (TX - 4, 5, 4, GOLD, GREEN)):
@@ -491,6 +523,152 @@ class Scene:
             cv.line(px + pw / 2, py - ph, px + pw / 2, py - 0.1, ribbon, "|")
             cv.line(px, py - ph / 2, px + pw - 0.1, py - ph / 2, ribbon, "=")
             cv.put(px + pw / 2, py - ph - 1, ribbon, "8")
+
+    # ------------------------------------------------------------------ fairy lights
+    def fairy_string(self, cv, t, x0, y0, x1, y1, sag, n, seed, small=False, dim=1.0):
+        """A sagging wire (a parabola close to a hanging chain) with n twinkling bulbs."""
+        def at(s):
+            return x0 + (x1 - x0) * s, y0 + (y1 - y0) * s + sag * 4 * s * (1 - s)
+        wire = np.array([0.20, 0.18, 0.26]) * dim
+        for j in range(10):
+            ax, ay = at(j / 10)
+            bx, by = at((j + 1) / 10)
+            cv.line(ax, ay, bx, by, wire)
+        for i in range(n):
+            bx, by = at((i + 0.5) / n)
+            by += 0.8                                            # bulbs hang just under the wire
+            col = LIGHTS[(i + seed) % len(LIGHTS)]
+            chase = 0.5 + 0.5 * math.cos(TAU * (i / 6 - 6 * t / LOOP))          # a wave running along
+            twinkle = 0.5 + 0.5 * math.sin(TAU * 2 * (1 + (i * 7 + seed) % 4) * t / LOOP + i * 2.1 + seed)
+            b = (0.3 + 0.7 * max(chase ** 3, twinkle ** 4)) * dim
+            ch = ("o" if b > 0.55 * dim else ".") if small else ("*" if b > 0.75 * dim else "o")
+            cv.glow(bx, by, 1.4 if small else 2.0, col, (0.18 if small else 0.32) * b)
+            cv.put(bx, by, col * b * 1.2, ch)
+
+    def front_lights(self, cv, t, cam):
+        lx, px = 72 + cam * 0.75, 152 + cam * 0.85
+        cv.line(px, 83, px, 104, np.array([0.12, 0.12, 0.18]), "|")        # a second pole on the right
+        cv.glow(px, 82, 2.0, GOLD, 0.25)
+        cv.put(px, 82, GOLD, "+")
+        self.fairy_string(cv, t, lx, 78.5, px, 83, 7.0, 24, 1)
+
+    # ------------------------------------------------------------------ sky extras
+    def shooting_stars(self, cv, t, cam):
+        white = np.array([0.8, 0.85, 1.0], np.float32)
+        for (t0, x0, y0, dx, dy, dur) in ((3.0, 18, 8, 42, 14, 0.8), (14.5, 128, 4, -46, 16, 0.7)):
+            if not (t0 <= t < t0 + dur):
+                continue
+            s = (t - t0) / dur
+            hx, hy = x0 + dx * s + cam * 0.05, y0 + dy * s
+            fade = math.sin(math.pi * s)                          # fades in and out
+            for k in range(8, 0, -1):                             # tail, dimmer further back
+                cv.line(hx - dx * 0.035 * k, hy - dy * 0.035 * k,
+                        hx - dx * 0.035 * (k - 1), hy - dy * 0.035 * (k - 1), white * fade * (1 - k / 8) * 1.4)
+            cv.glow(hx, hy, 2.5, white, 0.5 * fade)
+            cv.put(hx, hy, white * 1.4 * fade, "*")
+
+    def sleigh(self, cv, t, cam):
+        p = t / LOOP
+        x = -30 + (DW + 60) * p + cam * 0.1                       # off-screen at both ends of the loop
+        y = 26 - 9 * math.sin(math.pi * p)                        # crosses the moon around t = 10 s
+        c, r = int(math.floor(x * cv.sx)), int(y * cv.sy)
+        for k in range(1, 12):                                    # sparkle trail
+            b = (1 - k / 12) * (0.6 + 0.4 * math.sin(TAU * 24 * p + k))
+            cv.put(x - 1.5 - k * 1.6, y + 0.6 * math.sin(k * 1.3 + TAU * 6 * p) + k * 0.15,
+                   GOLD * b, "." if k > 4 else "+")
+        deer = np.array([0.62, 0.42, 0.26])
+        wood = np.array([0.85, 0.58, 0.22])
+        cols = {"@": RED * 1.1, "^": RED, "\\": wood, "_": wood, "/": wood,
+                "=": np.array([0.5, 0.42, 0.32]), "*": RED * 1.6}
+        cv.text(c, r - 1, " ^   Y  Y  Y", lambda i, ch: cols.get(ch, deer))
+        cv.text(c, r, "\\@_/=m==m==m*", lambda i, ch: cols.get(ch, deer))
+        cv.glow((c + 12.5) / cv.sx, (r + 0.5) / cv.sy, 2.2, RED, 0.6)   # Rudolph's nose
+
+    # ------------------------------------------------------------------ snowman and children
+    def snowman(self, cv, t, cam):
+        x, base = 126 + cam * 0.95, 117.0
+        snow_col = np.array([0.85, 0.9, 1.05], np.float32)
+        for cy, rr in ((base - 4.5, 5.0), (base - 11.5, 3.8), (base - 17.0, 2.9)):
+            reg = cv.region(x - rr, cy - rr, x + rr, cy + rr)
+            if not reg:
+                continue
+            _, X, Y = reg
+            lit = 0.7 + 0.3 * np.clip(0.5 + 0.5 * ((x - X) + (cy - Y)) / rr, 0, 1)   # lit from top-left
+            cv.fill(reg, np.hypot(X - x, Y - cy) < rr, snow_col * lit[..., None])
+        hy = base - 17.0
+        coal = np.array([0.16, 0.15, 0.22])
+        brown = np.array([0.45, 0.3, 0.18])
+        cv.line(x - 3.6, base - 12, x - 9, base - 16.5, brown)        # stick arms
+        cv.line(x + 3.6, base - 12, x + 9, base - 15.5, brown)
+        hat = (np.abs(cv.X - x) < 1.9) & (cv.Y >= hy - 7) & (cv.Y < hy - 2.6)
+        cv.rgb[hat] = coal
+        cv.ch[hat] = ord("#")
+        cv.line(x - 3, hy - 2.6, x + 3, hy - 2.6, coal, "=")          # brim
+        cv.line(x - 1.8, hy - 4, x + 1.8, hy - 4, RED * 0.9, "=")     # hat band
+        cv.put(x - 1.1, hy - 0.6, coal, ".")                          # eyes
+        cv.put(x + 1.1, hy - 0.6, coal, ".")
+        cv.put(x + 0.9, hy + 1.0, np.array([1.0, 0.5, 0.1]), ">")     # carrot nose
+        cv.line(x - 3.3, base - 14.4, x + 3.3, base - 14.4, RED, "~")    # scarf
+        cv.line(x + 1.8, base - 14.4, x + 2.6, base - 11.2, RED, "|")
+        cv.put(x, base - 12.4, coal, ":")                             # buttons
+        cv.put(x, base - 9.6, coal, ":")
+
+    def kid(self, cv, x, base, coat, hat, arms="/#\\", legs="/ \\"):
+        """A child four characters tall: hat, face, coat with arms, legs. base = feet."""
+        c, r = int(math.floor(x * cv.sx)), int(base * cv.sy)
+        cv.text(c, r - 3, "^", hat)
+        cv.text(c, r - 2, "o", np.array([1.0, 0.78, 0.6]))
+        cv.text(c - 1, r - 1, arms, coat)
+        cv.text(c - 1, r, legs, np.array([0.3, 0.3, 0.45]))
+        return c, r
+
+    def children(self, cv, t, cam):
+        f = cam * 0.95
+        snow_col = np.array([0.95, 0.97, 1.1])
+
+        # --- snowball fight: a throw every 3 s, alternating, 8 per loop
+        xa, xb, base = 62 + f, 98 + f, 113.0
+        n, p = int(t // 3.0), (t % 3.0) / 3.0
+        a_throws = n % 2 == 0
+        arms = {True: "/#\\", False: "/#\\"}                     # True = kid A
+        if p < 0.18:
+            arms[a_throws] = "\\#/"                                # wind-up: arms up
+        if p >= 0.7:
+            arms[not a_throws] = "\\#/"                            # hit: arms up, laughing
+        ca, r = self.kid(cv, xa, base, RED * 1.15, GREEN * 1.2, arms[True])
+        cb, _ = self.kid(cv, xb, base, BLUE * 1.15, RED * 1.2, arms[False])
+        hand_y, head_y = (r - 1.5) / cv.sy, (r - 1.5) / cv.sy
+        sx_, ex_ = (xa + 1.5, xb - 1.5) if a_throws else (xb - 1.5, xa + 1.5)
+        if 0.15 <= p < 0.7:                                       # the ball flies in an arc
+            s = (p - 0.15) / 0.55
+            bx = sx_ + (ex_ - sx_) * s
+            by = hand_y + (head_y - hand_y) * s - 12 * 4 * s * (1 - s)
+            cv.glow(bx, by, 1.5, snow_col, 0.25)
+            cv.put(bx, by, snow_col, "o")
+        elif 0.7 <= p < 0.88:                                     # ...and bursts into a puff
+            k = (p - 0.7) / 0.18
+            for j in range(6):
+                ang = j * TAU / 6 + 0.4
+                cv.put(ex_ + math.cos(ang) * (1 + 3 * k), head_y + math.sin(ang) * (1 + 3 * k) * 0.8,
+                       snow_col * (1 - k), "*" if k < 0.5 else ".")
+
+        # --- a child pulling a sibling on a sled, once across per loop
+        x = -20 + (DW + 40) * (t / LOOP) + f
+        base = 121.0
+        step = int(t * 6) % 2                                     # 144 steps per loop
+        c, r = self.kid(cv, x, base, GREEN * 1.1, RED * 1.2, "-#\\", "/ \\" if step else "| |")
+        sled_x = x - 9
+        cs = int(math.floor(sled_x * cv.sx))
+        cv.text(cs, r - 2, "^", BLUE)
+        cv.text(cs - 1, r - 1, "<o>", lambda i, ch: np.array([1.0, 0.78, 0.6]) if ch == "o" else GOLD)
+        cv.text(cs - 2, r, "\\___/", np.array([0.7, 0.4, 0.2]))
+        cv.line(sled_x + 2.5 / cv.sx, (r + 0.5) / cv.sy, x - 1 / cv.sx, (r - 0.5) / cv.sy,
+                np.array([0.65, 0.55, 0.4]))                     # rope
+        for k in range(3):                                        # snow kicked up behind the sled
+            cv.put(sled_x - (3 + k * 1.3 + step) / cv.sx, base - 0.5 - 0.6 * k, snow_col * (0.7 - 0.2 * k), ".")
+
+        # --- a child waving next to the snowman
+        self.kid(cv, 138 + f, 117.0, PINK * 1.1, GOLD * 1.2, "/#/" if int(t * 3) % 2 else "/#-")
 
     # ------------------------------------------------------------------ snow (3D depth layers)
     def flakes(self, cv, t, cam):

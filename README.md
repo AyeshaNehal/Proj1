@@ -16,6 +16,9 @@ Everything here is computed, with no image files, sprite sheets or 3D engine. Ea
 - **A spinning 3D Christmas tree.** The tree is a tiered cone. Every character inside its outline works out which part of the cone it's showing, so the needles, the spiral of tinsel and the twinkling lights all turn with it. Lights on the far side are hidden behind the tree.
 - **Snow in three depth layers.** Far flakes are `.`, middle ones `+` and near ones `*`. Nearer flakes are brighter and fall faster.
 - **Parallax.** The camera drifts slowly, and each layer moves by an amount based on its distance. This depth effect is a big part of why the scene reads as 3D.
+- **Children playing in the snow.** Two children have a snowball fight: a throw every 3 seconds, the ball flying in an arc and bursting into a puff. One child pulls a sibling across the scene on a sled, and another waves beside a snowman in a top hat and scarf.
+- **Fairy lights.** Strings of twinkling bulbs hang between the tree, the lamp post and a second pole, and across the rooftops of the town. Each wire sags in a curve, and a wave of brightness runs along each string.
+- **Santa's sleigh and shooting stars.** The sleigh, with Rudolph's glowing nose, crosses in front of the moon once per loop, trailing sparkles. Two shooting stars streak across the sky.
 - **The rest of the night:** a moon with craters, a faint aurora, twinkling stars, a hillside town with flickering windows and a church steeple, a lamp post lighting up the snow, presents under the tree and a caption that cycles through colours.
 
 ## Run it
@@ -51,7 +54,7 @@ python christmas_ferris_wheel.py --png frame.png --at 6.5          # one frame a
 - **Type your own message** for the caption.
 - **Detail levels** from 100 to 220 characters wide, an on/off switch for the pixel tiles, and pause with **Space**.
 
-Each frame fills a typed-array pixel grid. The dim pixel tiles are drawn with one `putImageData` call, scaled up without smoothing, and then the characters are drawn on top with `fillText`, with colours grouped so the fill colour changes as rarely as possible. It runs at 60 fps at medium detail.
+Each frame fills a typed-array pixel grid. Every printable character is drawn once, in white, into a small mask when the page loads. Each frame is then built in one pixel buffer: a dim tile of each cell's colour with its character's mask blended on top, sent to the screen with a single `putImageData` call. This is about 10 times faster than drawing each character with `fillText`, and it runs at 60 fps.
 
 ### Publish the live demo
 
